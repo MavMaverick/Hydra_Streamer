@@ -92,7 +92,7 @@ from Microsoft.Web.WebView2.Core import (  # noqa: E402  # pyright: ignore[repor
 )
 from Microsoft.Web.WebView2.WinForms import WebView2  # noqa: E402  # pyright: ignore[reportMissingImports]
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 DEFAULT_UPDATE_REPO = "MavMaverick/Hydra_Streamer"
 UPDATE_REPO = DEFAULT_UPDATE_REPO
 DEFAULT_HOME_URL = "https://www.hydrahd.app"
@@ -1773,27 +1773,10 @@ DISCOVER_HTML = """<!DOCTYPE html>
         var yearPill = item.year ? '<span class="ds-pill">' + esc(item.year) + '</span>' : '';
         var posterImg = item.poster ? '<img class="ds-poster" src="' + esc(item.poster) + '" alt="">' : '';
         var descTxt = item.desc ? esc(item.desc) : '<span style="color:#8b94a6">No synopsis available.</span>';
-        var favOn = isFav(item) ? " on" : "";
         var pg = getProg(item.title);
-        var curS = pg && pg.season > 0 ? pg.season : 1;
-        var curE = pg && pg.episode > 0 ? pg.episode : 1;
-        var isShowProg = item.type !== "Movie" || (pg && pg.season > 0);
-        var progHtml = isShowProg
-            ? '<div class="ds-prog" data-prog-title="' + esc(item.title) + '" data-prog-pkg="' + esc(item.pkg) + '" data-prog-rank="' + item.rank + '">' +
-                '<div class="ds-prog-row"><span class="ds-prog-lbl">Season</span><div class="ds-prog-ctrl">' +
-                    '<button type="button" class="ds-step" data-prog-adj="s:-1">−</button>' +
-                    '<span class="ds-prog-val">S' + curS + '</span>' +
-                    '<button type="button" class="ds-step" data-prog-adj="s:1">+</button>' +
-                '</div></div>' +
-                '<div class="ds-prog-row"><span class="ds-prog-lbl">Episode</span><div class="ds-prog-ctrl">' +
-                    '<button type="button" class="ds-step" data-prog-adj="e:-1">−</button>' +
-                    '<span class="ds-prog-val">E' + curE + '</span>' +
-                    '<button type="button" class="ds-step" data-prog-adj="e:1">+</button>' +
-                    (pg ? '<button type="button" class="ds-step" data-prog-adj="del" title="Clear progress">×</button>' : '') +
-                '</div></div>' +
-              '</div>'
-            : (pg ? '<div class="ds-prog" data-prog-title="' + esc(item.title) + '" data-prog-pkg="' + esc(item.pkg) + '" data-prog-rank="' + item.rank + '"><div class="ds-prog-row"><span class="ds-prog-lbl">Recently Watched</span><button type="button" class="ds-step" data-prog-adj="del" title="Remove from Recently Watched">Remove ×</button></div></div>' : '');
-        var dsWatchLbl = (pg && pg.url) ? (pg.season > 0 ? ('▶ Resume S' + pg.season + ' E' + pg.episode) : '▶ Resume') : '▶ Watch on HydraHD';
+        var progPill = pg
+            ? '<span class="ds-pill" style="color:#38bdf8">' + (pg.season > 0 ? ('S' + pg.season + ' · E' + pg.episode) : 'Watched') + '</span>'
+            : '';
         sidebar.innerHTML =
             '<div class="ds-top">' + posterImg +
                 '<div class="ds-head">' +
@@ -1801,16 +1784,11 @@ DISCOVER_HTML = """<!DOCTYPE html>
                     '<div class="ds-badges">' +
                         '<span class="ds-pill" style="color:' + esc(item.accent) + '">' + brandLogo(item.pkg) + ' #' + item.rank + ' ' + esc(item.platform) + '</span>' +
                         '<span class="ds-pill">' + icon + ' ' + typeLbl + '</span>' +
-                        yearPill + scorePill +
+                        yearPill + scorePill + progPill +
                     '</div>' +
                 '</div>' +
             '</div>' +
-            '<p class="ds-desc">' + descTxt + '</p>' +
-            progHtml +
-            '<div class="ds-actions">' +
-                '<button class="ds-watch" data-watch="' + esc(item.title) + '">' + dsWatchLbl + '</button>' +
-                '<button class="ds-fav' + favOn + '" data-ds-fav-pkg="' + esc(item.pkg) + '" data-ds-fav-rank="' + item.rank + '" data-ds-fav-title="' + esc(item.title) + '" title="Toggle favorite">' + HEART_SVG + '</button>' +
-            '</div>';
+            '<p class="ds-desc">' + descTxt + '</p>';
         sidebar.classList.add("open");
     };
 
