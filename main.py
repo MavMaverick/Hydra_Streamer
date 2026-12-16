@@ -92,7 +92,7 @@ from Microsoft.Web.WebView2.Core import (  # noqa: E402  # pyright: ignore[repor
 )
 from Microsoft.Web.WebView2.WinForms import WebView2  # noqa: E402  # pyright: ignore[reportMissingImports]
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 DEFAULT_UPDATE_REPO = "MavMaverick/Hydra_Streamer"
 UPDATE_REPO = DEFAULT_UPDATE_REPO
 DEFAULT_HOME_URL = "https://www.hydrahd.app"
@@ -3185,7 +3185,7 @@ class HydraStreamerForm(Form):
         super().__init__()
         self.Text = "HydraStreamer - www.hydrahd.app"
         self.Size = Size(1480, 900)
-        self.MinimumSize = Size(1360, 720)
+        self.MinimumSize = Size(800, 540)
         self.BackColor = Color.FromArgb(8, 9, 11)
         self.ForeColor = Color.FromArgb(232, 232, 238)
         self.KeyPreview = True
@@ -3207,6 +3207,7 @@ class HydraStreamerForm(Form):
         self._local_doc_allowed = False
         self._core = None
         self._was_maximized = False
+        self._restore_bounds = None
         self._is_fullscreen = False
         self._user_fullscreen = False
         self._video_fullscreen = False
@@ -3638,6 +3639,10 @@ class HydraStreamerForm(Form):
         settings.AreBrowserAcceleratorKeysEnabled = True
         settings.IsPasswordAutosaveEnabled = False
         settings.IsGeneralAutofillEnabled = False
+        try:
+            settings.IsReputationCheckingRequired = False
+        except Exception:
+            pass
 
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All)
         core.WebResourceRequested += self._on_web_resource_requested
@@ -3940,16 +3945,22 @@ class HydraStreamerForm(Form):
         if want_fs and not self._is_fullscreen:
             self._is_fullscreen = True
             self._was_maximized = self.WindowState == FormWindowState.Maximized
+            self._restore_bounds = self.Bounds
             self.WindowState = FormWindowState.Normal
             self.FormBorderStyle = getattr(FormBorderStyle, "None")
-            self.WindowState = FormWindowState.Maximized
+            self.Bounds = System.Windows.Forms.Screen.FromControl(self).Bounds
         elif not want_fs and self._is_fullscreen:
             self._is_fullscreen = False
             self.FormBorderStyle = FormBorderStyle.Sizable
-            self.WindowState = (
-                FormWindowState.Maximized if self._was_maximized else FormWindowState.Normal
-            )
+            if self._was_maximized:
+                self.WindowState = FormWindowState.Maximized
+            else:
+                self.WindowState = FormWindowState.Normal
+                if self._restore_bounds is not None:
+                    self.Bounds = self._restore_bounds
         self._toolbar.Visible = not self._video_fullscreen
+        if hasattr(self, "_state_badge"):
+            self._state_badge.Width = 265 if self.ClientSize.Width < 1260 else 346
 
     def _toggle_window_fullscreen(self) -> None:
         self._user_fullscreen = not self._user_fullscreen
