@@ -92,7 +92,7 @@ from Microsoft.Web.WebView2.Core import (  # noqa: E402  # pyright: ignore[repor
 )
 from Microsoft.Web.WebView2.WinForms import WebView2  # noqa: E402  # pyright: ignore[reportMissingImports]
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 DEFAULT_UPDATE_REPO = "MavMaverick/Hydra_Streamer"
 UPDATE_REPO = DEFAULT_UPDATE_REPO
 DEFAULT_HOME_URL = "https://www.hydrahd.app"
@@ -3561,7 +3561,7 @@ class HydraStreamerForm(Form):
                     System.Windows.Forms.MessageBoxButtons.YesNo,
                 )
                 if ans == System.Windows.Forms.DialogResult.Yes:
-                    self._download_and_apply_update(exe_url)
+                    self._download_and_apply_update(exe_url, tag=tag)
 
             try:
                 if not self.IsDisposed:
@@ -3571,33 +3571,159 @@ class HydraStreamerForm(Form):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _download_and_apply_update(self, exe_url: str) -> None:
+    def _create_update_progress_dialog(self, tag: str):
+        dlg = Form()
+        dlg.Text = f"Updating HydraStreamer {tag}".strip()
+        dlg.Size = Size(440, 145)
+        dlg.FormBorderStyle = FormBorderStyle.FixedDialog
+        dlg.MaximizeBox = False
+        dlg.MinimizeBox = False
+        dlg.ControlBox = False
+        dlg.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent
+        dlg.BackColor = Color.FromArgb(16, 18, 24)
+        dlg.ForeColor = Color.FromArgb(232, 232, 238)
+
+        lbl = Label()
+        lbl.Text = f"Downloading {tag}..." if tag else "Downloading update..."
+        lbl.Location = Point(20, 18)
+        lbl.Size = Size(390, 24)
+        lbl.Font = Font("Segoe UI", 10.0, FontStyle.Bold)
+
+        pct = [0.0]
+        bar = Panel()
+        bar.Location = Point(20, 52)
+        bar.Size = Size(390, 22)
+        bar.BackColor = Color.FromArgb(16, 18, 24)
+
+        def paint_bar(_s, e) -> None:
+            g = e.Graphics
+            g.Clear(bar.BackColor)
+            g.SmoothingMode = SmoothingMode.AntiAlias
+            rect = RectangleF(0.5, 0.5, bar.Width - 1.5, bar.Height - 1.5)
+            path = _rounded_path(rect, 9.0)
+            track_br = SolidBrush(Color.FromArgb(26, 32, 44))
+            border_pen = Pen(Color.FromArgb(48, 58, 78), 1.0)
+            fill_br = None
+            saved_clip = None
+            try:
+                g.FillPath(track_br, path)
+                if pct[0] > 0.005:
+                    w = max(8.0, (bar.Width - 2.0) * min(1.0, pct[0]))
+                    fill_br = LinearGradientBrush(
+                        RectangleF(0.0, 0.0, float(bar.Width), float(bar.Height)),
+                        Color.FromArgb(56, 189, 248),
+                        Color.FromArgb(37, 99, 235),
+                        0.0,
+                    )
+                    saved_clip = g.Clip
+                    g.SetClip(path)
+                    g.FillRectangle(fill_br, 1.0, 1.0, w, bar.Height - 2.0)
+                    g.Clip = saved_clip
+                g.DrawPath(border_pen, path)
+            finally:
+                if saved_clip is not None:
+                    g.Clip = saved_clip
+                _dispose_gdi(path, track_br, border_pen, fill_br)
+
+        bar.Paint += paint_bar
+        sub = Label()
+        sub.Text = "Connecting to GitHub..."
+        sub.Location = Point(20, 82)
+        sub.Size = Size(390, 20)
+        sub.ForeColor = Color.FromArgb(156, 163, 175)
+        sub.Font = Font("Segoe UI", 8.8, FontStyle.Regular)
+
+        dlg.Controls.Add(lbl)
+        dlg.Controls.Add(bar)
+        dlg.Controls.Add(sub)
+        dlg.Shown += lambda _s, _e: _enable_dark_titlebar(dlg.Handle.ToInt64())
+
+        def update_ui(text: str, ratio: float) -> None:
+            if dlg.IsDisposed:
+                return
+            pct[0] = max(0.0, min(1.0, ratio))
+            sub.Text = text
+            bar.Invalidate()
+
+        return dlg, update_ui
+
+    def _download_and_apply_update(self, exe_url: str, tag: str = "") -> None:
+        dlg, update_ui = self._create_update_progress_dialog(tag)
+        dlg.Show(self)
+
         def dl_worker() -> None:
             new_exe = os.path.join(_data_dir(), "HydraStreamer.new.exe")
             bat_path = os.path.join(_data_dir(), "_apply_update.bat")
             cur_exe = sys.executable
+
+            def post_ui(fn) -> None:
+                try:
+                    if not self.IsDisposed:
+                        self.BeginInvoke(System.Action(fn))
+                except Exception:
+                    pass
+
             try:
                 os.makedirs(_data_dir(), exist_ok=True)
                 req = urllib.request.Request(exe_url, headers={"User-Agent": "HydraStreamer-Updater"})
                 with urllib.request.urlopen(req, timeout=45, context=_HTTP_SSL_CTX) as resp, open(new_exe, "wb") as fh:
-                    shutil.copyfileobj(resp, fh)
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    got = 0
+                    last_ui = 0.0
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        got += len(chunk)
+                        now = time.monotonic()
+                        if now - last_ui >= 0.08 or (total and got >= total):
+                            last_ui = now
+                            mb_got = got / (1024 * 1024)
+                            if total > 0:
+                                ratio = got / total
+                                mb_tot = total / (1024 * 1024)
+                                msg = f"{mb_got:.1f} / {mb_tot:.1f} MB ({int(ratio * 100)}%)"
+                            else:
+                                ratio = 0.5
+                                msg = f"Downloaded {mb_got:.1f} MB..."
+                            post_ui(lambda m=msg, r=ratio: update_ui(m, r))
+
+                post_ui(lambda: update_ui("Applying update & restarting...", 1.0))
                 bat = (
                     "@echo off\r\n"
+                    'set "_MEIPASS="\r\n'
+                    'set "_MEIPASS2="\r\n'
+                    'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
                     "ping 127.0.0.1 -n 3 > nul\r\n"
                     f'move /Y "{new_exe}" "{cur_exe}" > nul\r\n'
+                    "if errorlevel 1 (\r\n"
+                    "    ping 127.0.0.1 -n 3 > nul\r\n"
+                    f'    move /Y "{new_exe}" "{cur_exe}" > nul\r\n'
+                    ")\r\n"
                     f'start "" "{cur_exe}"\r\n'
                     f'del "%~f0"\r\n'
                 )
                 with open(bat_path, "w", encoding="utf-8") as fh:
                     fh.write(bat)
+                clean_env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k.upper() not in ("_MEIPASS", "_MEIPASS2", "PYTHONHOME", "PYTHONPATH")
+                }
+                clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
                 subprocess.Popen(
                     ["cmd", "/c", bat_path],
+                    env=clean_env,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
                 )
-                if not self.IsDisposed:
-                    self.BeginInvoke(System.Action(self.Close))
-            except Exception:
-                pass
+                post_ui(lambda: (dlg.Close(), self.Close()))
+            except Exception as exc:
+                _log_error(f"Update download failed: {exc}")
+                post_ui(lambda err=str(exc): (
+                    dlg.Close(),
+                    System.Windows.Forms.MessageBox.Show(self, f"Update failed: {err}", "HydraStreamer Updater"),
+                ))
 
         threading.Thread(target=dl_worker, daemon=True).start()
 
