@@ -92,7 +92,7 @@ from Microsoft.Web.WebView2.Core import (  # noqa: E402  # pyright: ignore[repor
 )
 from Microsoft.Web.WebView2.WinForms import WebView2  # noqa: E402  # pyright: ignore[reportMissingImports]
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 DEFAULT_UPDATE_REPO = "MavMaverick/Hydra_Streamer"
 UPDATE_REPO = DEFAULT_UPDATE_REPO
 DEFAULT_HOME_URL = "https://www.hydrahd.app"
@@ -546,8 +546,8 @@ OFFLINE_TEMPLATE = """<!DOCTYPE html>
     #showcase { position: fixed; inset: 0; z-index: 30; background: #000; display: none; }
     #showcase.active { display: block; pointer-events: auto; cursor: none; }
     #blackCurtain { position: fixed; inset: 0; z-index: 35; background: #000; opacity: 0;
-        pointer-events: none; transition: opacity .85s ease; display: none; }
-    #showcase.active ~ #blackCurtain { display: block; }
+        pointer-events: none; transition: opacity .55s ease; display: none; }
+    #showcase.active ~ #blackCurtain, #blackCurtain.fading { display: block; }
     #blackCurtain.on { opacity: 1; }
     .sc-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
         filter: brightness(0.76) contrast(1.06); }
@@ -599,6 +599,7 @@ OFFLINE_TEMPLATE = """<!DOCTYPE html>
     var curtain = document.getElementById("blackCurtain");
     var severScreen = document.getElementById("severScreen");
     if (!SLIDES || !SLIDES.length) { return; }
+    curtain.classList.add("fading", "on");
     severScreen.classList.add("hidden");
 
     var idx = 0;
@@ -689,13 +690,17 @@ OFFLINE_TEMPLATE = """<!DOCTYPE html>
             '<span class="sc-pill">' + esc(item.type) + '</span>' + yearHtml + scoreHtml;
         document.getElementById("scDesc").textContent = item.desc || "";
 
-        curtain.classList.remove("on");
         sc.classList.add("active");
+        requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+                if (!awake) { curtain.classList.remove("on"); }
+            });
+        });
 
         slideTimer = setTimeout(function () {
             if (awake) { return; }
-            curtain.classList.add("on");
-            fadeTimer = setTimeout(showSlide, 880);
+            curtain.classList.add("fading", "on");
+            fadeTimer = setTimeout(showSlide, 600);
         }, 8200);
     };
 
@@ -704,13 +709,21 @@ OFFLINE_TEMPLATE = """<!DOCTYPE html>
         awake = true;
         if (slideTimer) { clearTimeout(slideTimer); }
         if (fadeTimer) { clearTimeout(fadeTimer); }
-        if (activeAnim) { activeAnim.cancel(); activeAnim = null; }
-        curtain.classList.remove("on");
-        sc.classList.remove("active");
-        severScreen.classList.remove("hidden");
-        if (window.chrome && window.chrome.webview) {
-            window.chrome.webview.postMessage("HYDRA_SHOWCASE_WAKE");
-        }
+        curtain.classList.add("fading", "on");
+        setTimeout(function () {
+            if (activeAnim) { activeAnim.cancel(); activeAnim = null; }
+            sc.classList.remove("active");
+            severScreen.classList.remove("hidden");
+            if (window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage("HYDRA_SHOWCASE_WAKE");
+            }
+            requestAnimationFrame(function () {
+                requestAnimationFrame(function () {
+                    curtain.classList.remove("on");
+                    setTimeout(function () { curtain.classList.remove("fading"); }, 600);
+                });
+            });
+        }, 560);
     };
 
     // Delay armed listeners slightly so the click that triggered Sever doesn't immediately wake it.
@@ -1067,13 +1080,15 @@ DISCOVER_HTML = """<!DOCTYPE html>
     .row-nav:hover { border-color: rgba(148, 163, 184, 0.55); opacity: 1; }
     .row-nav.prev { left: 4px; }
     .row-nav.next { right: 4px; }
-    .page-nav-dock { position: fixed; right: 20px; bottom: 22px; z-index: 35; display: flex; flex-direction: column; gap: 10px; }
-    .page-nav { position: relative; overflow: hidden; isolation: isolate; width: 56px; height: 56px; border-radius: 14px;
-        border: 1px solid #323c52; background: rgba(14, 18, 27, 0.92); color: #eef2fa; font-size: 20px; font-weight: 800;
-        cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 10px 26px rgba(0,0,0,0.55);
+    .page-nav { position: fixed; left: 50%; transform: translateX(-50%); z-index: 35; overflow: hidden; isolation: isolate;
+        width: 190px; height: 42px; border-radius: 999px;
+        border: 1px solid #323c52; background: rgba(14, 18, 27, 0.90); color: #eef2fa; font-size: 18px; font-weight: 800;
+        cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px rgba(0,0,0,0.55);
         transition: border-color .14s, transform .12s, background .14s; }
+    .page-nav.up { top: 118px; }
+    .page-nav.down { bottom: 14px; }
     .page-nav:hover { background: #1d2537; border-color: #5b729c; color: #fff; }
-    .page-nav:active { transform: scale(0.95); }
+    .page-nav:active { transform: translateX(-50%) scale(0.96); }
     .page-nav::before { content: ""; position: absolute; inset: 0; width: 0%;
         background: linear-gradient(90deg, rgba(59, 130, 246, 0.38) 0%, rgba(96, 165, 250, 0.58) 100%);
         z-index: -1; transition: width 0s; pointer-events: none; }
@@ -1306,10 +1321,8 @@ DISCOVER_HTML = """<!DOCTYPE html>
     <div class="loading"><div class="spinner"></div>Loading top charts from Netflix, Prime Video, Hulu, Max, Disney+ &amp; Apple TV+…</div>
 </div>
 <aside class="detail-sidebar" id="detailSidebar"></aside>
-<div class="page-nav-dock" id="pageNavDock">
-    <button type="button" class="page-nav" data-page-scroll="-1" title="Scroll up">▲</button>
-    <button type="button" class="page-nav" data-page-scroll="1" title="Scroll down">▼</button>
-</div>
+<button type="button" class="page-nav up" data-page-scroll="-1" title="Scroll up">▲</button>
+<button type="button" class="page-nav down" data-page-scroll="1" title="Scroll down">▼</button>
 <div id="profileOverlay"></div>
 <div id="launchVeil"><div class="spinner"></div><div id="launchTitle"></div></div>
 <script>
