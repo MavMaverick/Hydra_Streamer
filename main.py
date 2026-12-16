@@ -24,6 +24,7 @@ import os
 import random
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,11 @@ import threading
 import time
 from urllib.parse import quote_plus, urlparse
 import urllib.request
+
+try:
+    import certifi  # noqa: E402
+except Exception:
+    certifi = None
 
 # WebView2 / WinForms require an STA thread; initialize OLE before importing CLR.
 ctypes.windll.ole32.OleInitialize(None)
@@ -86,7 +92,7 @@ from Microsoft.Web.WebView2.Core import (  # noqa: E402  # pyright: ignore[repor
 )
 from Microsoft.Web.WebView2.WinForms import WebView2  # noqa: E402  # pyright: ignore[reportMissingImports]
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 DEFAULT_UPDATE_REPO = "MavMaverick/Hydra_Streamer"
 UPDATE_REPO = DEFAULT_UPDATE_REPO
 DEFAULT_HOME_URL = "https://www.hydrahd.app"
@@ -230,6 +236,32 @@ def save_config(home_url: str | None = None, update_repo: str | None = None) -> 
     return cfg
 
 
+def _ssl_context() -> ssl.SSLContext:
+    if certifi is not None:
+        try:
+            return ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            pass
+    return ssl.create_default_context()
+
+
+_HTTP_SSL_CTX = _ssl_context()
+
+
+def _log_error(msg: str) -> None:
+    try:
+        log_dir = _data_dir()
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "error.log")
+        if os.path.exists(log_path) and os.path.getsize(log_path) > 512 * 1024:
+            os.replace(log_path, log_path + ".old")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"[{stamp}] {msg}\n")
+    except Exception:
+        pass
+
+
 def _parse_version(tag: str) -> tuple[int, ...]:
     nums = [int(x) for x in re.findall(r"\d+", str(tag or ""))]
     return tuple(nums) if nums else (0,)
@@ -244,7 +276,7 @@ def _fetch_latest_github_release(repo: str) -> dict | None:
         api_url,
         headers={"Accept": "application/vnd.github+json", "User-Agent": "HydraStreamer-Updater"},
     )
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with urllib.request.urlopen(req, timeout=12, context=_HTTP_SSL_CTX) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     tag = str(data.get("tag_name") or "").strip()
     exe_url = ""
@@ -767,44 +799,58 @@ def _fetch_platform_chart(
     req = urllib.request.Request(
         "https://apis.justwatch.com/graphql",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Origin": "https://www.justwatch.com",
+            "Referer": "https://www.justwatch.com/",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
     )
     items = []
     end_cursor = None
     has_next = False
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        conn = data.get("data", {}).get("popularTitles") or {}
-        page_info = conn.get("pageInfo") or {}
-        end_cursor = page_info.get("endCursor")
-        has_next = bool(page_info.get("hasNextPage") and end_cursor)
-        edges = conn.get("edges", [])
-        for idx, edge in enumerate(edges, start=start_rank):
-            node = edge.get("node") or {}
-            content = node.get("content") or {}
-            title = content.get("title") or ""
-            if not title:
-                continue
-            poster_raw = content.get("posterUrl") or ""
-            poster = ""
-            if poster_raw:
-                poster = "https://images.justwatch.com" + poster_raw.replace("{profile}", "s166").replace("{format}", "webp")
-            score = (content.get("scoring") or {}).get("imdbScore")
-            items.append({
-                "rank": idx,
-                "title": title,
-                "year": content.get("originalReleaseYear") or "",
-                "type": "Movie" if node.get("objectType") == "MOVIE" else "Show",
-                "score": round(float(score), 1) if score else None,
-                "poster": poster,
-                "desc": (content.get("shortDescription") or "").strip(),
-                "platform": name,
-                "pkg": pkg,
-                "accent": accent,
-            })
-    except Exception:
-        pass
+    last_err = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=15, context=_HTTP_SSL_CTX) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            conn = data.get("data", {}).get("popularTitles") or {}
+            page_info = conn.get("pageInfo") or {}
+            end_cursor = page_info.get("endCursor")
+            has_next = bool(page_info.get("hasNextPage") and end_cursor)
+            edges = conn.get("edges", [])
+            for idx, edge in enumerate(edges, start=start_rank):
+                node = edge.get("node") or {}
+                content = node.get("content") or {}
+                title = content.get("title") or ""
+                if not title:
+                    continue
+                poster_raw = content.get("posterUrl") or ""
+                poster = ""
+                if poster_raw:
+                    poster = "https://images.justwatch.com" + poster_raw.replace("{profile}", "s166").replace("{format}", "webp")
+                score = (content.get("scoring") or {}).get("imdbScore")
+                items.append({
+                    "rank": idx,
+                    "title": title,
+                    "year": content.get("originalReleaseYear") or "",
+                    "type": "Movie" if node.get("objectType") == "MOVIE" else "Show",
+                    "score": round(float(score), 1) if score else None,
+                    "poster": poster,
+                    "desc": (content.get("shortDescription") or "").strip(),
+                    "platform": name,
+                    "pkg": pkg,
+                    "accent": accent,
+                })
+            last_err = None
+            break
+        except Exception as exc:
+            last_err = exc
+            if attempt == 0:
+                time.sleep(0.4)
+    if last_err is not None:
+        _log_error(f"JustWatch fetch failed ({pkg}): {last_err}")
     return {
         "pkg": pkg,
         "name": name,
@@ -949,7 +995,7 @@ def fetch_discover_catalog(force_refresh: bool = False) -> list[dict]:
         if cached:
             return cached
     results_by_pkg: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=len(DISCOVER_PLATFORMS)) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         futs = {
             pool.submit(_fetch_platform_chart, pkg, name, accent): pkg
             for pkg, name, accent in DISCOVER_PLATFORMS
@@ -3519,7 +3565,7 @@ class HydraStreamerForm(Form):
             try:
                 os.makedirs(_data_dir(), exist_ok=True)
                 req = urllib.request.Request(exe_url, headers={"User-Agent": "HydraStreamer-Updater"})
-                with urllib.request.urlopen(req, timeout=45) as resp, open(new_exe, "wb") as fh:
+                with urllib.request.urlopen(req, timeout=45, context=_HTTP_SSL_CTX) as resp, open(new_exe, "wb") as fh:
                     shutil.copyfileobj(resp, fh)
                 bat = (
                     "@echo off\r\n"

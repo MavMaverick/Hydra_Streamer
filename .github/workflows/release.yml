@@ -29,6 +29,7 @@ jobs:
       - name: Build HydraStreamer.exe
         run: |
           pyinstaller --noconfirm --onefile --windowed --name HydraStreamer `
+            --collect-all certifi `
             --collect-all webview `
             --collect-all pythonnet `
             --collect-all clr_loader `
