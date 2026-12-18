@@ -88,11 +88,12 @@ from System.Windows.Forms import (  # noqa: E402  # pyright: ignore[reportMissin
 from Microsoft.Web.WebView2.Core import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     CoreWebView2Environment,
     CoreWebView2EnvironmentOptions,
+    CoreWebView2PermissionState,
     CoreWebView2WebResourceContext,
 )
 from Microsoft.Web.WebView2.WinForms import WebView2  # noqa: E402  # pyright: ignore[reportMissingImports]
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 DEFAULT_UPDATE_REPO = "MavMaverick/Hydra_Streamer"
 UPDATE_REPO = DEFAULT_UPDATE_REPO
 DEFAULT_HOME_URL = "https://www.hydrahd.app"
@@ -282,10 +283,22 @@ def _fetch_latest_github_release(repo: str) -> dict | None:
     exe_url = ""
     for asset in data.get("assets") or []:
         name = str(asset.get("name") or "").lower()
-        if name.endswith(".exe"):
-            exe_url = str(asset.get("browser_download_url") or "")
+        cand = str(asset.get("browser_download_url") or "")
+        if name.endswith(".exe") and _is_trusted_update_url(cand):
+            exe_url = cand
             break
     return {"tag": tag, "exe_url": exe_url, "html_url": str(data.get("html_url") or "")}
+
+
+def _is_trusted_update_url(url_str: str) -> bool:
+    try:
+        p = urlparse(url_str)
+        host = (p.hostname or "").lower().rstrip(".")
+        return p.scheme.lower() == "https" and (
+            host == "github.com" or host.endswith(".github.com") or host.endswith(".githubusercontent.com")
+        )
+    except Exception:
+        return False
 
 
 def _compile_blocklist() -> re.Pattern[str]:
@@ -3626,6 +3639,9 @@ class HydraStreamerForm(Form):
         return dlg, update_ui
 
     def _download_and_apply_update(self, exe_url: str, tag: str = "") -> None:
+        if not _is_trusted_update_url(exe_url):
+            _log_error(f"Blocked untrusted update URL: {exe_url}")
+            return
         dlg, update_ui = self._create_update_progress_dialog(tag)
         dlg.Show(self)
 
@@ -3743,6 +3759,10 @@ class HydraStreamerForm(Form):
         settings.AreBrowserAcceleratorKeysEnabled = True
         settings.IsPasswordAutosaveEnabled = False
         settings.IsGeneralAutofillEnabled = False
+        settings.AreHostObjectsAllowed = False
+        settings.AreDevToolsEnabled = False
+        settings.AreDefaultScriptDialogsEnabled = False
+        settings.IsSwipeNavigationEnabled = False
         try:
             settings.IsReputationCheckingRequired = False
         except Exception:
@@ -3750,6 +3770,7 @@ class HydraStreamerForm(Form):
 
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All)
         core.WebResourceRequested += self._on_web_resource_requested
+        core.PermissionRequested += self._on_permission_requested
         core.NavigationStarting += self._on_navigation_starting
         core.NewWindowRequested += self._on_new_window_requested
         core.DownloadStarting += self._on_download_starting
@@ -3765,11 +3786,16 @@ class HydraStreamerForm(Form):
         if getattr(sys, "frozen", False) and UPDATE_REPO:
             self._check_for_updates(interactive=False)
 
+    def _on_permission_requested(self, _sender, args) -> None:
+        args.State = CoreWebView2PermissionState.Deny
+        args.Handled = True
+
     def _on_web_resource_requested(self, _sender, args) -> None:
         uri = args.Request.Uri
-        if _scheme_of(uri) in LOCAL_SCHEMES:
+        scheme = _scheme_of(uri)
+        if scheme in LOCAL_SCHEMES:
             return
-        if self.is_severed or request_is_blocked(uri):
+        if scheme not in ("http", "https") or self.is_severed or request_is_blocked(uri):
             args.Response = self._core.Environment.CreateWebResourceResponse(
                 None, 403, "Blocked", ""
             )
@@ -3807,8 +3833,10 @@ class HydraStreamerForm(Form):
     def _on_web_message(self, _sender, args) -> None:
         try:
             msg = args.TryGetWebMessageAsString() or ""
+            src = (getattr(args, "Source", "") or "").lower()
         except Exception:
             return
+        is_local_src = src.startswith(("about:blank", "data:"))
         if msg.startswith("HYDRA_SHORTCUT:"):
             cmd = msg[len("HYDRA_SHORTCUT:"):]
             if cmd == "sever":
@@ -3824,13 +3852,16 @@ class HydraStreamerForm(Form):
             elif cmd == "escape" and self._user_fullscreen and not self._video_fullscreen:
                 self._user_fullscreen = False
                 self._apply_fullscreen_state()
-            elif cmd == "restore" and self.is_severed:
+            elif cmd == "restore" and self.is_severed and is_local_src:
                 self.set_severed(False)
             return
         if msg == "HYDRA_SHOWCASE_WAKE":
-            if not self._video_fullscreen:
+            if self.is_severed and is_local_src and not self._video_fullscreen:
                 self._toolbar.Visible = True
             return
+        if msg.startswith(("HYDRA_DISCOVER_", "HYDRA_PROFILE_", "HYDRA_FAV_", "HYDRA_PROGRESS_SET:", "HYDRA_PROGRESS_DEL:")):
+            if not (self._in_discover and is_local_src):
+                return
         if msg == "HYDRA_DISCOVER_REFRESH":
             self._discover_cache = None
             self._load_discover_async(force_refresh=True)
